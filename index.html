@@ -21,10 +21,23 @@ main{max-width:480px;margin:0 auto;padding:16px}
 .big{font-size:40px;font-weight:700;margin:4px 0}
 .muted{color:var(--muted);font-size:14px}
 .bar{height:12px;background:var(--line);border-radius:99px;overflow:hidden;margin:10px 0}
-.bar>div{height:100%;background:var(--accent);transition:width .3s}
+.bar>div{display:flex;height:100%;transition:width .3s}
+.bar .segment{height:100%;min-width:2px}
+.bar.over-budget{outline:2px solid var(--bad);outline-offset:1px}
 .row{display:flex;gap:8px;margin-bottom:8px}
 input,select{flex:1;min-width:0;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);font-size:16px}
 .add{width:100%;padding:12px;border:0;border-radius:10px;background:var(--btn);color:var(--btntext);font-size:16px;font-weight:600;cursor:pointer}
+.category-add{flex:0 0 44px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--accent);font-size:26px;line-height:1;cursor:pointer}
+dialog{width:min(360px,calc(100% - 32px));border:1px solid var(--line);border-radius:16px;padding:20px;background:var(--card);color:var(--text)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{font-size:18px;margin:0 0 14px}
+dialog label{display:block;font-size:14px;margin:12px 0 6px}
+dialog input[type="text"]{width:100%}
+dialog input[type="color"]{width:56px;height:44px;padding:4px;cursor:pointer}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.dialog-actions button{padding:9px 14px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--text);font-size:15px;cursor:pointer}
+.dialog-actions .add-category{border-color:var(--btn);background:var(--btn);color:var(--btntext)}
+.form-error{color:var(--bad);font-size:13px;min-height:18px;margin:8px 0 0}
 .item{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
 .item:first-child{border-top:0}
 .item .n{font-weight:500}
@@ -33,6 +46,8 @@ input,select{flex:1;min-width:0;padding:11px;border:1px solid var(--line);border
 .amt{font-weight:600}
 h2{font-size:15px;margin:0 0 8px}
 .cat{display:flex;justify-content:space-between;font-size:14px;padding:3px 0}
+.cat-name{display:flex;align-items:center;gap:8px}
+.swatch{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 10px}
 .link{background:none;border:0;color:var(--accent);cursor:pointer;font-size:14px;padding:0}
 .empty{color:var(--muted);text-align:center;padding:12px 0;font-size:14px}
 </style>
@@ -48,7 +63,7 @@ h2{font-size:15px;margin:0 0 8px}
   <div class="card">
     <div class="muted" id="leftLabel">Left this week</div>
     <div class="big" id="left"></div>
-    <div class="bar"><div id="fill"></div></div>
+    <div class="bar" id="progressBar" role="img"><div id="fill"></div></div>
     <div class="muted"><span id="spent"></span> spent of <button class="link" id="editBudget"></button></div>
     <div class="muted" id="perDay" style="margin-top:6px"></div>
   </div>
@@ -57,7 +72,8 @@ h2{font-size:15px;margin:0 0 8px}
     <h2>Add expense</h2>
     <div class="row">
       <input id="amt" type="number" inputmode="decimal" step="0.01" min="0" placeholder="Amount">
-      <select id="cat"></select>
+      <select id="cat" aria-label="Expense category"></select>
+      <button class="category-add" id="addCategory" type="button" aria-label="Add category" title="Add category">+</button>
     </div>
     <div class="row">
       <input id="note" type="text" placeholder="Note (optional)">
@@ -72,17 +88,63 @@ h2{font-size:15px;margin:0 0 8px}
     <h2>Expenses</h2>
     <div id="list"></div>
   </div>
+
+  <dialog id="categoryDialog" aria-labelledby="categoryTitle">
+    <form id="categoryForm">
+      <h2 id="categoryTitle">Add a category</h2>
+      <label for="categoryName">Category name</label>
+      <input id="categoryName" type="text" maxlength="30" placeholder="e.g. Coffee" required>
+      <label for="categoryColor">Category colour</label>
+      <input id="categoryColor" type="color" value="#3b82f6">
+      <div class="form-error" id="categoryError" role="alert"></div>
+      <div class="dialog-actions">
+        <button id="cancelCategory" type="button">Cancel</button>
+        <button class="add-category" type="submit">Add category</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 
 <script>
 var KEY = "weeklybudget:v1";
-var CATS = ["Food", "Groceries", "Transport", "Fun", "Bills", "Shopping", "Other"];
-var state = { budget: 300, expenses: [] };
+var DEFAULT_CATEGORIES = [
+  { name: "Food", color: "#ef4444" },
+  { name: "Groceries", color: "#22c55e" },
+  { name: "Transport", color: "#3b82f6" },
+  { name: "Fun", color: "#a855f7" },
+  { name: "Bills", color: "#f59e0b" },
+  { name: "Shopping", color: "#ec4899" },
+  { name: "Other", color: "#64748b" }
+];
+var state = { budget: 300, expenses: [], categories: DEFAULT_CATEGORIES.slice() };
 var offset = 0; // weeks from current
 
 try {
   var raw = localStorage.getItem(KEY);
-  if (raw) { var p = JSON.parse(raw); if (p && typeof p.budget === "number" && Array.isArray(p.expenses)) state = p; }
+  if (raw) {
+    var p = JSON.parse(raw);
+    if (p && typeof p.budget === "number" && Array.isArray(p.expenses)) {
+      state = p;
+      state.categories = DEFAULT_CATEGORIES.map(function (c) {
+        var saved = Array.isArray(p.categories) && p.categories.find(function (x) { return x && x.name === c.name; });
+        return saved && /^#[0-9a-f]{6}$/i.test(saved.color) ? { name: c.name, color: saved.color } : c;
+      });
+      if (Array.isArray(p.categories)) {
+        p.categories.forEach(function (c) {
+          if (c && typeof c.name === "string" && c.name.trim() && /^#[0-9a-f]{6}$/i.test(c.color) &&
+              !state.categories.some(function (existing) { return existing.name.toLowerCase() === c.name.trim().toLowerCase(); })) {
+            state.categories.push({ name: c.name.trim(), color: c.color });
+          }
+        });
+      }
+      p.expenses.forEach(function (x) {
+        if (x && typeof x.cat === "string" && x.cat.trim() &&
+            !state.categories.some(function (c) { return c.name.toLowerCase() === x.cat.trim().toLowerCase(); })) {
+          state.categories.push({ name: x.cat.trim(), color: "#64748b" });
+        }
+      });
+    }
+  }
 } catch (e) {}
 
 function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
@@ -96,6 +158,16 @@ var MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","De
 function short(d) { return d.getDate() + " " + MON[d.getMonth()]; }
 
 function weekStart() { var m = monday(new Date()); m.setDate(m.getDate() + offset * 7); return m; }
+function categoryColor(name) {
+  var category = state.categories.find(function (c) { return c.name === name; });
+  return category ? category.color : "#64748b";
+}
+
+function renderCategories() {
+  $("cat").innerHTML = state.categories.map(function (c) {
+    return '<option value="' + esc(c.name) + '">' + esc(c.name) + '</option>';
+  }).join("");
+}
 
 function render() {
   var start = weekStart(), end = new Date(start); end.setDate(end.getDate() + 6);
@@ -113,7 +185,8 @@ function render() {
   $("editBudget").textContent = money(state.budget) + " (edit)";
   var pct = state.budget > 0 ? Math.min(100, spent / state.budget * 100) : 100;
   $("fill").style.width = pct + "%";
-  $("fill").style.background = spent > state.budget ? "var(--bad)" : pct > 80 ? "var(--warn)" : "var(--accent)";
+  $("progressBar").classList.toggle("over-budget", spent > state.budget);
+  $("progressBar").setAttribute("aria-label", money(spent) + " spent of " + money(state.budget));
 
   var pd = $("perDay");
   if (offset === 0) {
@@ -127,8 +200,20 @@ function render() {
   var totals = {};
   items.forEach(function (x) { totals[x.cat] = (totals[x.cat] || 0) + x.amt; });
   var keys = Object.keys(totals).sort(function (a, b) { return totals[b] - totals[a]; });
+  $("fill").replaceChildren();
+  keys.forEach(function (k) {
+    var segment = document.createElement("span");
+    segment.className = "segment";
+    segment.style.width = (spent ? totals[k] / spent * 100 : 0) + "%";
+    segment.style.backgroundColor = categoryColor(k);
+    segment.title = k + ": " + money(totals[k]);
+    segment.setAttribute("aria-hidden", "true");
+    $("fill").appendChild(segment);
+  });
   $("catCard").style.display = keys.length ? "" : "none";
-  $("cats").innerHTML = keys.map(function (k) { return '<div class="cat"><span>' + esc(k) + '</span><span>' + money(totals[k]) + '</span></div>'; }).join("");
+  $("cats").innerHTML = keys.map(function (k) {
+    return '<div class="cat"><span class="cat-name"><span class="swatch" style="background-color:' + categoryColor(k) + '" aria-hidden="true"></span>' + esc(k) + '</span><span>' + money(totals[k]) + '</span></div>';
+  }).join("");
 
   // list
   $("list").innerHTML = items.length ? items.map(function (x) {
@@ -137,7 +222,7 @@ function render() {
   }).join("") : '<div class="empty">No expenses this week yet.</div>';
 }
 
-$("cat").innerHTML = CATS.map(function (c) { return "<option>" + c + "</option>"; }).join("");
+renderCategories();
 $("date").value = iso(new Date());
 
 $("addBtn").onclick = function () {
@@ -151,6 +236,33 @@ $("addBtn").onclick = function () {
   var diff = Math.round((monday(parse(d)) - monday(new Date())) / (7 * 864e5));
   offset = diff;
   render();
+};
+$("addCategory").onclick = function () {
+  $("categoryName").value = "";
+  $("categoryColor").value = "#3b82f6";
+  $("categoryError").textContent = "";
+  $("categoryDialog").showModal();
+  $("categoryName").focus();
+};
+$("cancelCategory").onclick = function () { $("categoryDialog").close(); };
+$("categoryForm").onsubmit = function (ev) {
+  ev.preventDefault();
+  var name = $("categoryName").value.trim();
+  if (!name) {
+    $("categoryError").textContent = "Enter a category name.";
+    $("categoryName").focus();
+    return;
+  }
+  if (state.categories.some(function (c) { return c.name.toLowerCase() === name.toLowerCase(); })) {
+    $("categoryError").textContent = "That category already exists.";
+    $("categoryName").focus();
+    return;
+  }
+  state.categories.push({ name: name, color: $("categoryColor").value });
+  save();
+  renderCategories();
+  $("cat").value = name;
+  $("categoryDialog").close();
 };
 $("list").onclick = function (ev) {
   var id = ev.target.getAttribute && ev.target.getAttribute("data-id");
